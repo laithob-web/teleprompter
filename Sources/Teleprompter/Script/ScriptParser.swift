@@ -8,6 +8,12 @@ struct ScriptSection {
     let triggers: [String]
     let body: String
 
+    /// Title of the nearest heading above this one that has no body of its own —
+    /// "Failure & Accountability", "Conflict & Influence". A heading with nothing
+    /// under it is a label for the sections that follow, and those few words
+    /// describe the topic far better than a story's own name does.
+    var groupLabel: String = ""
+
     /// Character ranges into `ParsedScript.displayText`.
     var titleRange = NSRange(location: 0, length: 0)
     var bodyRange = NSRange(location: 0, length: 0)
@@ -120,7 +126,29 @@ enum ScriptParser {
         }
         flush()
 
-        return buildIndex(sections: attachCrossReferencedTriggers(sections))
+        return buildIndex(
+            sections: attachGroupLabels(attachCrossReferencedTriggers(sections))
+        )
+    }
+
+    /// Hands each section the theme heading it sits under.
+    ///
+    /// Documents are routinely grouped by topic, with story names as the real
+    /// headings — "14. Path-to-Feed" under "Failure & Accountability". Nobody
+    /// asks for a story by name, so without the theme there is nothing in the
+    /// section that resembles the question being asked.
+    private static func attachGroupLabels(_ sections: [ScriptSection]) -> [ScriptSection] {
+        var group = ""
+        return sections.map { section in
+            // A heading with no body is a label, not an answer.
+            guard section.body.isEmpty else {
+                var copy = section
+                copy.groupLabel = group
+                return copy
+            }
+            group = section.title
+            return section
+        }
     }
 
     // MARK: - Cross-referenced triggers
@@ -180,9 +208,11 @@ enum ScriptParser {
             guard let extra = harvested[index] else { return section }
             var merged = section.triggers
             for phrase in extra where !merged.contains(phrase) { merged.append(phrase) }
-            return ScriptSection(
+            var rebuilt = ScriptSection(
                 title: section.title, triggers: merged, body: section.body
             )
+            rebuilt.groupLabel = section.groupLabel
+            return rebuilt
         }
     }
 

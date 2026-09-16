@@ -43,10 +43,11 @@ final class QuestionMatcher {
 
     /// Minimum lead over the second-best section.
     ///
-    /// Kept small: on a document with several related stories the right answer
-    /// legitimately wins by a hair, and the absolute threshold is what actually
-    /// rejects noise.
-    private let requiredMargin = 0.03
+    /// Kept very small. On a script whose sections declare no triggers, every
+    /// section reads alike to the scorer and the right answer wins by a hair —
+    /// correct matches were being blocked by margins of 0.016. The question-shape
+    /// gate and the absolute threshold do the rejecting instead.
+    private let requiredMargin = 0.012
 
     /// Independent floor on the lexical tier.
     ///
@@ -66,6 +67,7 @@ final class QuestionMatcher {
     private struct Document {
         let sectionIndex: Int
         let title: String
+        /// Used to recognise a duplicate of the winner rather than a rival.
         /// Tokens from heading + triggers + opening sentences.
         let tokens: [String]
         let termFrequency: [String: Int]
@@ -135,7 +137,11 @@ final class QuestionMatcher {
             // question than a five-word trigger list does.
             var parts = [section.title]
             if section.triggers.isEmpty {
-                parts.append(Self.openingSentences(of: section.body, count: 2))
+                // No hand-written triggers: lean on the theme heading this section
+                // sits under, plus the opening of the answer, which usually
+                // restates the situation.
+                parts.append(section.groupLabel)
+                parts.append(Self.openingSentences(of: section.body, count: 4))
             } else {
                 parts.append(contentsOf: section.triggers)
             }
@@ -246,6 +252,42 @@ final class QuestionMatcher {
         return max(0, min(1, dot))
     }
 
+    /// Words that open a question.
+    private static let questionWords: Set<String> = [
+        "what", "whats", "why", "how", "when", "where", "which", "who", "whose",
+    ]
+
+    /// Verbs that open a request for a story.
+    private static let promptVerbs: Set<String> = [
+        "tell", "describe", "walk", "give", "explain", "share", "talk", "discuss",
+        "anything", "any",
+    ]
+
+    /// Auxiliaries that open a yes/no question.
+    private static let questionAuxiliaries: Set<String> = [
+        "do", "did", "does", "have", "has", "are", "is", "was", "were",
+        "can", "could", "would", "will", "should",
+    ]
+
+    /// Whether an utterance is shaped like a question at all.
+    ///
+    /// This is independent of the script, which is what makes it useful. Without
+    /// hand-written triggers the scores of a real question and a pleasantry
+    /// overlap — "thanks for taking the time today" scored 0.69 against a section,
+    /// higher than several correct answers — so no threshold separates them.
+    /// Their grammar does: an interviewer's question opens with a question word,
+    /// a prompt verb, or an auxiliary. Small talk does not.
+    private static func looksLikeQuestion(_ utterance: String) -> Bool {
+        if utterance.contains("?") { return true }
+        let tokens = TextNormalizer.tokenize(utterance)
+        guard !tokens.isEmpty else { return false }
+
+        // A question word can trail slightly — "so tell me, what would you do".
+        if tokens.prefix(5).contains(where: { questionWords.contains($0) }) { return true }
+        if tokens.prefix(3).contains(where: { promptVerbs.contains($0) }) { return true }
+        return questionAuxiliaries.contains(tokens[0])
+    }
+
     // MARK: - Matching
 
     /// Scores an utterance against every section. Returns nil when nothing wins
@@ -258,6 +300,7 @@ final class QuestionMatcher {
         // is a listed trigger.
         let rawTokens = TextNormalizer.tokenize(utterance)
         guard rawTokens.count >= 3 else { return nil }
+        guard Self.looksLikeQuestion(utterance) else { return nil }
         let queryTokens = Self.tokens(utterance)
 
         let queryVector = semanticEnabled ? vector(for: utterance) : nil
@@ -265,7 +308,14 @@ final class QuestionMatcher {
         var scored = breakdowns(queryTokens: queryTokens, queryVector: queryVector)
         scored.sort { $0.blended > $1.blended }
         guard let best = scored.first else { return nil }
-        let runnerUp = scored.count > 1 ? scored[1].blended : 0
+
+        // Measure the lead over the best *different* section, not simply the
+        // second row. A script that repeats a heading — the same question
+        // answered twice — produced two identical top scores, a margin of
+        // exactly zero, and no jump at all: the rule read two copies of the right
+        // answer as an ambiguity it had to refuse.
+        let rival = scored.dropFirst().first { !Self.sameTopic($0.title, best.title) }
+        let runnerUp = rival?.blended ?? 0
 
         guard best.blended >= acceptThreshold,
               best.lexical >= lexicalFloor,
@@ -278,6 +328,16 @@ final class QuestionMatcher {
             score: best.blended,
             runnerUpScore: runnerUp
         )
+    }
+
+    /// Two rows are the same topic when their titles match once numbering and
+    /// punctuation are stripped — "14. Path-to-Feed" and "Path-to-Feed".
+    private static func sameTopic(_ lhs: String, _ rhs: String) -> Bool {
+        let left = TextNormalizer.tokenize(lhs)
+        let right = TextNormalizer.tokenize(rhs)
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        let shared = Set(left).intersection(Set(right)).count
+        return Double(shared) / Double(min(left.count, right.count)) >= 0.8
     }
 
     private func breakdowns(queryTokens: [String], queryVector: [Double]?) -> [Breakdown] {
