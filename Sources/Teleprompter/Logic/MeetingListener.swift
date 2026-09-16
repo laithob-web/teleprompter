@@ -17,6 +17,13 @@ final class MeetingListener {
     private let matcher = QuestionMatcher()
 
     private(set) var isActive = false
+
+    /// Finalized chunks of what the other person is saying right now.
+    private var turnChunks: [String] = []
+    private var turnEnd: DispatchWorkItem?
+    /// Silence that ends a turn. The recognizer finalizes several chunks inside
+    /// one spoken question, with gaps well under a second between them.
+    private let turnGap: TimeInterval = 1.3
     private(set) var semanticTierReady = false
 
     /// Fires only when a question clears both matcher gates.
@@ -31,14 +38,14 @@ final class MeetingListener {
     var shouldAcceptJump: (() -> Bool)?
 
     init() {
-        // Deliberately only final results. Volatile text revises itself mid-flight
-        // and would fire a jump on a half-heard question, then a second jump when
-        // the recognizer changed its mind.
+        // Final chunks are collected into a turn; volatile text only shows that
+        // the speaker is still talking, which keeps the turn open.
         pipeline.onFinal = { [weak self] text in
-            self?.handleUtterance(text)
+            self?.appendToTurn(text)
         }
         pipeline.onVolatile = { [weak self] text in
             self?.onTranscript?(text)
+            self?.keepTurnOpen()
         }
         pipeline.onStatusChange = { [weak self] status in
             switch status {
@@ -57,20 +64,45 @@ final class MeetingListener {
         matcher.index(script)
     }
 
-    private func handleUtterance(_ text: String) {
+    private func appendToTurn(_ text: String) {
         onTranscript?(text)
+        turnChunks.append(text)
+        // A long monologue: only the recent part can contain the question.
+        if turnChunks.count > 8 { turnChunks.removeFirst(turnChunks.count - 8) }
+        scheduleTurnEnd()
+    }
+
+    private func keepTurnOpen() {
+        guard !turnChunks.isEmpty else { return }
+        scheduleTurnEnd()
+    }
+
+    private func scheduleTurnEnd() {
+        turnEnd?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.finishTurn() }
+        turnEnd = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + turnGap, execute: work)
+    }
+
+    /// The speaker has paused: match the turn once, as a whole.
+    private func finishTurn() {
+        let chunks = turnChunks
+        turnChunks = []
+        turnEnd = nil
+        guard !chunks.isEmpty else { return }
+
         // Something said while you are mid-answer is backchannel: neither a jump
         // nor a reason to put suggestions in front of you.
         guard shouldAcceptJump?() ?? true else { return }
         matcher.acceptThreshold = Settings.shared.matchThreshold
 
-        if let match = matcher.match(text) {
+        if let match = matcher.match(turn: chunks) {
             onQuestion?(match)
             return
         }
         // Not sure enough to move the script — but the right answer is usually
         // first or second, so show the candidates rather than nothing.
-        let candidates = matcher.suggestions(for: text)
+        let candidates = matcher.suggestions(turn: chunks)
         if !candidates.isEmpty { onSuggestions?(candidates) }
     }
 
@@ -113,6 +145,9 @@ final class MeetingListener {
     }
 
     func stop() {
+        turnEnd?.cancel()
+        turnEnd = nil
+        turnChunks = []
         guard isActive else { return }
         pipeline.stop()
         source.stop()

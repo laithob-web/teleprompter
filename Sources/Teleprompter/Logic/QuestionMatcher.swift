@@ -97,6 +97,10 @@ final class QuestionMatcher {
         "tell", "about", "time", "times", "describe", "example", "situation",
         "give", "walk", "share", "talk", "story", "thing", "something",
         "someone", "please", "maybe", "kind", "sort", "bit", "lot",
+        // Question words ("what", "how") are deliberately NOT here. Removing them
+        // was measured: it let a single rare word like "deadline" dominate again
+        // and produced wrong jumps on full questions. The fragment problem they
+        // seemed to cause is solved instead by matching whole turns.
     ]
 
     /// Collapses inflected forms so the lexical tier can match them.
@@ -288,9 +292,17 @@ final class QuestionMatcher {
         "anything", "any",
     ]
 
-    /// Frames that mark a behavioural question wherever they appear.
+    /// Frames that mark a behavioural question wherever they appear. Strong
+    /// enough to override the logistics filter: "a time you had to follow up" is
+    /// a real question even though it mentions a follow-up.
     private static let behaviouralFrames = [
         " a time ", " an example ", " a situation ", " an instance ",
+    ]
+
+    /// Frames that make an utterance question-shaped but say nothing about its
+    /// subject, so they must not override the logistics filter — "walk me through
+    /// your screen" is about the call, "walk me through your background" is not.
+    private static let softFrames = [
         " hear about ", " curious about ", " walk me through ", " talk me through ",
     ]
 
@@ -341,7 +353,7 @@ final class QuestionMatcher {
         // time…", "I'm curious about a situation where…". Their shape is the
         // "a time / an example / a situation" frame itself. "The time" is not
         // included, so "thanks for taking the time today" still fails.
-        return isBehavioural
+        return isBehavioural || softFrames.contains { text.contains($0) }
     }
 
     // MARK: - Matching
@@ -419,6 +431,53 @@ final class QuestionMatcher {
         let queryVector = semanticEnabled ? vector(for: utterance) : nil
         return breakdowns(queryTokens: queryTokens, queryVector: queryVector)
             .sorted { $0.blended > $1.blended }
+    }
+
+    // MARK: - Whole turns
+
+    /// Live speech arrives as finalized chunks, and matching each on its own let
+    /// a fragment jump before the question was finished: "Can you walk me
+    /// through" went to a story titled "Leading Through…" on its own. A turn is
+    /// matched once the speaker stops, over the whole turn and over each trailing
+    /// run of chunks long enough to stand alone — the question is usually at the
+    /// end, after "okay, great, let's move on".
+    static func windows(for chunks: [String]) -> [String] {
+        var result: [String] = []
+        for start in chunks.indices {
+            let text = chunks[start...].joined(separator: " ")
+            if start == 0 || TextNormalizer.tokenize(text).count >= minimumWindowWords {
+                result.append(text)
+            }
+        }
+        return result
+    }
+
+    /// A trailing window shorter than this is too small to trust on its own.
+    private static let minimumWindowWords = 7
+
+    /// Best confident match across a turn's windows.
+    func match(turn chunks: [String]) -> Match? {
+        Self.windows(for: chunks)
+            .compactMap { match($0) }
+            .max { $0.score < $1.score }
+    }
+
+    /// Suggestions across a turn's windows: best score per section, one per topic.
+    func suggestions(turn chunks: [String], limit: Int = 3) -> [Match] {
+        var best: [Int: Match] = [:]
+        for window in Self.windows(for: chunks) {
+            for candidate in suggestions(for: window, limit: limit)
+            where candidate.score > (best[candidate.sectionIndex]?.score ?? -1) {
+                best[candidate.sectionIndex] = candidate
+            }
+        }
+        var picked: [Match] = []
+        for candidate in best.values.sorted(by: { $0.score > $1.score }) {
+            guard !picked.contains(where: { Self.sameTopic($0.title, candidate.title) }) else { continue }
+            picked.append(candidate)
+            if picked.count == limit { break }
+        }
+        return picked
     }
 
     /// The closest sections to a question the matcher is not sure enough to jump
