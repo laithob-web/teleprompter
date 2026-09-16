@@ -248,6 +248,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
             self.prompter.setDebugLine("them: \(text.suffix(70))")
         }
 
+        listener.onThinking = { [weak self] in
+            guard let self, self.answerMode else { return }
+            self.prompter.setHeader("Finding the answer…")
+        }
+
+        listener.onModelResult = { [weak self] competency, seconds in
+            guard let self, Settings.shared.showsDiagnostics else { return }
+            self.prompter.setDebugLine(String(format: "model: tests \"%@\"  (%.1fs)", competency, seconds))
+        }
+
         listener.onStatus = { [weak self] message in
             guard let self, let message else { return }
             self.prompter.setHeader(message)
@@ -280,10 +290,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
             if let error = await self.listener.start(script: self.document.script) {
                 self.answerMode = false
                 self.presentAlert("Could not listen to meeting audio", error)
-            } else if !self.listener.semanticTierReady {
-                self.prompter.setHeader("Listening (keyword matching only)")
+            } else if self.listener.usesOnDeviceModel {
+                self.prompter.setHeader("Listening for questions (on-device model)")
             } else {
-                self.prompter.setHeader("Listening for questions")
+                self.prompter.setHeader(
+                    "Listening — keyword matching only: \(self.listener.modelUnavailableReason)"
+                )
             }
         }
     }

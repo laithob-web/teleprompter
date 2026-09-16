@@ -15,6 +15,10 @@ final class MeetingListener {
     private let source = SystemAudioSource()
     private let pipeline = TranscriberPipeline()
     private let matcher = QuestionMatcher()
+    private let picker = StoryPicker()
+    /// Incremented per question, so a slow answer to an older question is
+    /// discarded instead of moving the script after a newer one.
+    private var questionSerial = 0
 
     private(set) var isActive = false
 
@@ -30,6 +34,14 @@ final class MeetingListener {
     var onQuestion: ((QuestionMatcher.Match) -> Void)?
     /// The closest sections when no answer is clear enough to jump to.
     var onSuggestions: (([QuestionMatcher.Match]) -> Void)?
+    /// A question was heard and the on-device model is working on it.
+    var onThinking: (() -> Void)?
+    /// What the model concluded, for the diagnostics line.
+    var onModelResult: ((_ competency: String, _ seconds: Double) -> Void)?
+
+    /// Whether answers come from the on-device model or from keywords alone.
+    var usesOnDeviceModel: Bool { StoryPicker.isAvailable }
+    var modelUnavailableReason: String { StoryPicker.unavailableReason }
     var onStatus: ((String?) -> Void)?
     /// Latest transcript of the other person, for the debug overlay.
     var onTranscript: ((String) -> Void)?
@@ -62,6 +74,7 @@ final class MeetingListener {
     func setScript(_ script: ParsedScript) {
         matcher.acceptThreshold = Settings.shared.matchThreshold
         matcher.index(script)
+        picker.setScript(script)
     }
 
     private func appendToTurn(_ text: String) {
@@ -96,14 +109,41 @@ final class MeetingListener {
         guard shouldAcceptJump?() ?? true else { return }
         matcher.acceptThreshold = Settings.shared.matchThreshold
 
-        if let match = matcher.match(turn: chunks) {
-            onQuestion?(match)
+        guard matcher.isQuestion(turn: chunks) else { return }
+
+        guard StoryPicker.isAvailable else {
+            // Keyword matching only.
+            if let match = matcher.match(turn: chunks) {
+                onQuestion?(match)
+                return
+            }
+            let candidates = matcher.suggestions(turn: chunks)
+            if !candidates.isEmpty { onSuggestions?(candidates) }
             return
         }
-        // Not sure enough to move the script — but the right answer is usually
-        // first or second, so show the candidates rather than nothing.
-        let candidates = matcher.suggestions(turn: chunks)
-        if !candidates.isEmpty { onSuggestions?(candidates) }
+
+        questionSerial += 1
+        let serial = questionSerial
+        onThinking?()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let pick = await self.picker.pick(for: chunks.joined(separator: " "))
+
+            // Two seconds have passed. Drop the result if a newer question has
+            // arrived, answer mode was switched off, or you have started talking.
+            guard serial == self.questionSerial, self.isActive,
+                  self.shouldAcceptJump?() ?? true
+            else { return }
+
+            if let pick { self.onModelResult?(pick.competency, pick.seconds) }
+            let ranked = self.matcher.ranked(
+                turn: chunks,
+                modelSections: pick?.sections ?? [],
+                competency: pick?.competency ?? ""
+            )
+            if !ranked.isEmpty { self.onSuggestions?(ranked) }
+        }
     }
 
     /// Returns an error message on failure; nil on success.

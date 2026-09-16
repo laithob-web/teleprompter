@@ -67,6 +67,9 @@ final class QuestionMatcher {
     private struct Document {
         let sectionIndex: Int
         let title: String
+        /// Theme heading the section sits under, matched against the competency
+        /// the on-device model names.
+        var groupLabel: String = ""
         /// Used to recognise a duplicate of the winner rather than a rival.
         /// Tokens from heading + triggers + opening sentences.
         let tokens: [String]
@@ -185,6 +188,7 @@ final class QuestionMatcher {
             documents.append(Document(
                 sectionIndex: i,
                 title: section.title,
+                groupLabel: section.groupLabel,
                 tokens: tokens,
                 termFrequency: termFrequency,
                 vector: nil
@@ -431,6 +435,76 @@ final class QuestionMatcher {
         let queryVector = semanticEnabled ? vector(for: utterance) : nil
         return breakdowns(queryTokens: queryTokens, queryVector: queryVector)
             .sorted { $0.blended > $1.blended }
+    }
+
+    // MARK: - Combined with the on-device model
+
+    /// Whether any part of a turn is shaped like a question. Checked before
+    /// asking the model, which on its own treated most small talk as questions.
+    func isQuestion(turn chunks: [String]) -> Bool {
+        Self.windows(for: chunks).contains {
+            TextNormalizer.tokenize($0).count >= 3 && Self.looksLikeQuestion($0)
+        }
+    }
+
+    /// Ranks sections by combining three signals, each covering the others' gaps:
+    /// the model's picks (meaning), the keyword score (exact vocabulary), and a
+    /// match between the competency the model names and the theme heading a
+    /// story sits under.
+    ///
+    /// Weights were compared on questions never used for tuning and were stable
+    /// across variations: model rank 1.0 / 0.6 / 0.35, keyword score x1.0, theme
+    /// match +0.5. Right first 8/12 and in the top three 10/12, against 2/12 and
+    /// 3/12 for keywords alone.
+    func ranked(
+        turn chunks: [String], modelSections: [Int], competency: String, limit: Int = 3
+    ) -> [Match] {
+        guard !documents.isEmpty else { return [] }
+
+        // Keyword score per section: the best across the turn's windows.
+        var keyword: [Int: Double] = [:]
+        for window in Self.windows(for: chunks) {
+            let vector = semanticEnabled ? vector(for: window) : nil
+            for b in breakdowns(queryTokens: Self.tokens(window), queryVector: vector)
+            where b.blended > (keyword[b.sectionIndex] ?? -1) {
+                keyword[b.sectionIndex] = b.blended
+            }
+        }
+
+        let modelBonus = [1.0, 0.6, 0.35]
+        let competencyStems = Set(TextNormalizer.tokenize(competency).map(Self.stem))
+
+        var scored: [(document: Document, score: Double)] = []
+        for document in documents {
+            let keywordScore = keyword[document.sectionIndex] ?? 0
+            var score = keywordScore
+            if let rank = modelSections.firstIndex(of: document.sectionIndex),
+               rank < modelBonus.count {
+                score += modelBonus[rank]
+            }
+            let themeStems = Set(TextNormalizer.tokenize(document.groupLabel).map(Self.stem))
+            if !competencyStems.isEmpty, !competencyStems.isDisjoint(with: themeStems) {
+                score += 0.5
+            }
+            scored.append((document, score))
+        }
+        scored.sort { $0.score > $1.score }
+
+        // Nothing credible: the model chose nothing and no keywords line up. Better
+        // to leave the script where it is than move it to an unrelated story.
+        guard let best = scored.first,
+              modelSections.contains(best.document.sectionIndex)
+                || (keyword[best.document.sectionIndex] ?? 0) >= suggestionFloor
+        else { return [] }
+
+        var picked: [Match] = []
+        for (document, score) in scored {
+            guard !picked.contains(where: { Self.sameTopic($0.title, document.title) }) else { continue }
+            picked.append(Match(sectionIndex: document.sectionIndex, title: document.title,
+                                score: score, runnerUpScore: 0))
+            if picked.count == limit { break }
+        }
+        return picked
     }
 
     // MARK: - Whole turns

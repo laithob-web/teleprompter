@@ -163,7 +163,29 @@ simulated word-error rates:
 Past that it degrades to drifting at your measured speaking pace rather than
 guessing — a wrong jump mid-sentence is worse than no jump.
 
-**Question matcher.** Two tiers with inverted roles from the obvious design.
+**Story picker.** Each question goes to Apple's on-device language model
+(FoundationModels, macOS 26, Apple Intelligence required), which names the
+competency being tested and picks up to three stories. Its picks are combined
+with the keyword score below and with a match between that competency and the
+theme heading each story sits under.
+
+Keyword matching alone cannot connect meaning across different words — a failure
+story that never says "mistake" ranked 9th of 25 for "describe a time you made a
+mistake". Measured on 12 questions never used for tuning:
+
+| | right first | right in top 3 |
+|---|---|---|
+| keywords only | 2/12 | 3/12 |
+| model only | 6/12 | 8/12 |
+| model + keywords + theme | **8/12** | **10/12** |
+
+Earlier figures of 12/16 for keywords were measured on the questions used to tune
+them, and did not hold on new phrasing. Stories are listed to the model under
+letter codes with the document's numbering stripped: with numeric ids it confused
+"1. Subfeed" with id 1. Nothing leaves the Mac. Without Apple Intelligence the
+app falls back to keyword matching and says so in the header.
+
+**Keyword matcher.** Two tiers with inverted roles from the obvious design.
 Contextual embeddings score 0.81+ on *everything*, including "sorry my camera
 is being weird" — they rank the right section reliably but cannot say whether
 any section applies. Lexical overlap can: genuine chit-chat scores 0.00. So
