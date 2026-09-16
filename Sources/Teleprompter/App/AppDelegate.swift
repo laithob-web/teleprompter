@@ -23,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
     private var jumpHistory: [Int] = []
     private let sampler = BackgroundSampler()
     private let server = PrompterServer()
+    /// Sections offered for the last question the matcher was unsure about.
+    private var suggestedSections: [Int] = []
+    private var suggestionExpiry: DispatchWorkItem?
 
     // MARK: - Lifecycle
 
@@ -159,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
         m.register(keyCode: Key.l, modifiers: Key.cmdOpt) { [weak self] in
             self?.toggleSectionList()
         }
+        m.register(keyCode: Key.j, modifiers: Key.cmdOpt) { [weak self] in
+            self?.openTopSuggestion()
+        }
         // Only route back in when the icon is hidden.
         m.register(keyCode: Key.m, modifiers: Key.cmdOpt) { [weak self] in
             guard let self, Settings.shared.hidesMenuBarIcon else { return }
@@ -221,11 +227,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
             if let current = self.prompter.currentSectionIndex() {
                 self.jumpHistory.append(current)
             }
+            self.clearSuggestions()
             self.prompter.jump(toSection: match.sectionIndex)
             if let word = self.prompter.wordIndexAtReadingLine() {
                 self.flow.reanchor(to: word)
             }
             self.prompter.setHeader("→ \(match.title)   (⌥⌘Z to undo)")
+        }
+
+        listener.onSuggestions = { [weak self] candidates in
+            guard let self, self.answerMode, let best = candidates.first else { return }
+            self.showSuggestions(candidates.map(\.sectionIndex), bestTitle: best.title)
         }
 
         listener.onTranscript = { [weak self] text in
@@ -255,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
         if answerMode {
             answerMode = false
             listener.stop()
+            clearSuggestions()
             return
         }
 
@@ -584,7 +597,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
         )
     }
 
+    // MARK: - Suggestions
+
+    /// Offers the closest sections without moving the script.
+    ///
+    /// They expire after a while: a suggestion left standing from a question two
+    /// minutes ago is worse than none, because it looks current.
+    private func showSuggestions(_ sections: [Int], bestTitle: String) {
+        suggestedSections = sections
+        prompter.setSuggestions(sections)
+        prompter.setHeader("Suggested: \(bestTitle)   (⌥⌘J to open)")
+
+        suggestionExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self] in self?.clearSuggestions() }
+        suggestionExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: expiry)
+    }
+
+    private func clearSuggestions() {
+        suggestionExpiry?.cancel()
+        suggestionExpiry = nil
+        suggestedSections = []
+        prompter.setSuggestions([])
+    }
+
+    /// Jumps to the best suggestion — the answer without reaching for the trackpad.
+    func openTopSuggestion() {
+        guard let best = suggestedSections.first else { return }
+        jump(toSection: best)
+    }
+
+    var hasSuggestion: Bool { !suggestedSections.isEmpty }
+
     func jump(toSection index: Int) {
+        clearSuggestions()
         prompter.jump(toSection: index)
         // Re-seed the speech tracker, or it keeps listening for the words of the
         // section you just left and drags the script back there.

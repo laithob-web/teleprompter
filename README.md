@@ -121,6 +121,7 @@ or frame codec on either side.
 | `⌥⌘F` | Follow my voice |
 | `⌥⌘A` | Answer questions automatically |
 | `⌥⌘Z` | Undo the last automatic jump |
+| `⌥⌘J` | Open the suggested answer |
 | `⌥⌘C` | Click-through mode |
 | `⌥⌘S` | Stay above fullscreen slides |
 | `⌥⌘L` | Show / hide the section list |
@@ -169,7 +170,26 @@ any section applies. Lexical overlap can: genuine chit-chat scores 0.00. So
 **semantic decides which, lexical decides whether**, and a jump needs both plus
 a margin over the runner-up.
 
-Coverage is idf-weighted, and terms are stemmed. Both matter: "tell me about a
+**Jump or suggest.** A clear win jumps the script. A close call does not move
+anything: the closest sections get numbered badges in the section list and the
+best one is named in the header, opened with ⌥⌘J or a click. The two have
+opposite costs — a wrong jump pulls the script away from the answer you are
+halfway through, a wrong suggestion is simply not clicked — so the jump bar is
+strict and the suggestion bar is low. Measured on a real 35-section document with
+no hand-written triggers: the right answer is reached for 12 of 16 questions,
+with no wrong jumps and nothing triggered by 12 lines of small talk.
+
+**Question shape.** Only utterances shaped like a question count: a question
+word, a prompt verb, an auxiliary, or a behavioural frame such as "a time you" or
+"an example of". Meeting logistics — follow-ups, screens, weekends — are excluded
+unless framed as a behavioural question.
+
+**Theme headings.** A heading with no body of its own ("Failure &
+Accountability") is treated as a label for the stories beneath it, which is what
+connects a question to a story whose own title is just its name.
+
+Coverage is idf-weighted, and terms are stemmed by suffix rather than truncated,
+so "competing" and "company" stay distinct. Both matter: "tell me about a
 time you failed" reduces to one content word, and it has to match a trigger
 reading "Failure".
 

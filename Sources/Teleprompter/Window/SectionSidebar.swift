@@ -31,6 +31,19 @@ final class SectionSidebarView: NSView {
         }
     }
 
+    /// Sections offered for the last question, best first. Shown with a numbered
+    /// badge; the first is scrolled into view.
+    var suggestedSections: [Int] = [] {
+        didSet {
+            guard oldValue != suggestedSections else { return }
+            rows.suggestedSections = suggestedSections
+            if let first = suggestedSections.first,
+               let rect = rows.rect(forSection: first) {
+                rows.scrollToVisible(rect.insetBy(dx: 0, dy: -28))
+            }
+        }
+    }
+
     var textColor: NSColor = .black {
         didSet { rows.textColor = textColor }
     }
@@ -102,6 +115,7 @@ private final class SectionRowsView: NSView {
         didSet { relayout(width: bounds.width) }
     }
     var currentSection: Int? { didSet { needsDisplay = true } }
+    var suggestedSections: [Int] = [] { didSet { needsDisplay = true } }
     var textColor: NSColor = .black { didSet { needsDisplay = true } }
     var accentColor: NSColor = .systemTeal { didSet { needsDisplay = true } }
     var onSelect: ((Int) -> Void)?
@@ -186,10 +200,18 @@ private final class SectionRowsView: NSView {
         for (row, frame) in frames.enumerated() where frame.intersects(dirtyRect) {
             let entry = entries[row]
             let isCurrent = entry.sectionIndex == currentSection
+            let suggestionRank = suggestedSections.firstIndex(of: entry.sectionIndex)
 
             let pill = NSBezierPath(
                 roundedRect: frame.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6
             )
+            if suggestionRank != nil, !isCurrent {
+                accentColor.withAlphaComponent(0.10).setFill()
+                pill.fill()
+                accentColor.withAlphaComponent(0.55).setStroke()
+                pill.lineWidth = 1
+                pill.stroke()
+            }
             if isCurrent {
                 accentColor.withAlphaComponent(0.20).setFill()
                 pill.fill()
@@ -214,6 +236,29 @@ private final class SectionRowsView: NSView {
 
             var textRect = frame.insetBy(dx: horizontalPadding, dy: verticalPadding)
             if entry.isGroup { textRect.origin.y += 6; textRect.size.height -= 6 }
+
+            // Numbered badge on the right: 1 is the best match for the question.
+            if let rank = suggestionRank {
+                let diameter: CGFloat = 16
+                let badge = NSRect(
+                    x: frame.maxX - diameter - 8,
+                    y: frame.minY + (frame.height - diameter) / 2,
+                    width: diameter, height: diameter
+                )
+                accentColor.setFill()
+                NSBezierPath(ovalIn: badge).fill()
+                let label = "\(rank + 1)" as NSString
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+                    .foregroundColor: NSColor.white,
+                ]
+                let size = label.size(withAttributes: attributes)
+                label.draw(
+                    at: NSPoint(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2),
+                    withAttributes: attributes
+                )
+                textRect.size.width -= diameter + 6
+            }
             (entry.title as NSString).draw(
                 with: textRect,
                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],

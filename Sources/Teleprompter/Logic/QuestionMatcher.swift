@@ -43,11 +43,11 @@ final class QuestionMatcher {
 
     /// Minimum lead over the second-best section.
     ///
-    /// Kept very small. On a script whose sections declare no triggers, every
-    /// section reads alike to the scorer and the right answer wins by a hair —
-    /// correct matches were being blocked by margins of 0.016. The question-shape
-    /// gate and the absolute threshold do the rejecting instead.
-    private let requiredMargin = 0.012
+    /// A jump needs a clear win. A close call is not discarded — it is offered
+    /// as a suggestion instead — so this can be strict: every wrong jump measured
+    /// on a real document came from a lead under 0.04, and the right answer in
+    /// those cases was second.
+    private let requiredMargin = 0.04
 
     /// Independent floor on the lexical tier.
     ///
@@ -101,15 +101,40 @@ final class QuestionMatcher {
 
     /// Collapses inflected forms so the lexical tier can match them.
     ///
-    /// Without this, "tell me about a time you **failed**" scores zero against a
-    /// section whose trigger reads "**Failure**; wrong decision; …" — the query
-    /// reduces to a single content word and that word never matches. Same for
-    /// "prioritize" against "prioritization". A four-character prefix is crude
-    /// next to real lemmatization, but it collapses exactly the endings that
-    /// matter here and cannot fail on unknown vocabulary.
-    private static func stem(_ token: String) -> String {
-        token.count >= 5 ? String(token.prefix(4)) : token
+    /// Strips a suffix rather than truncating to a fixed prefix. The previous
+    /// four-letter truncation made "competing" and "company" the same token
+    /// (`comp`), so the most distinctive word in "competing priorities with a
+    /// tight deadline" matched half the document and carried almost no weight.
+    /// Suffix stripping keeps them apart while still joining the forms that must
+    /// meet: failed/failure, prioritize/priorities/prioritization,
+    /// influence/influenced, competing/competed.
+    static func stem(_ token: String) -> String {
+        guard token.count > 4 else { return token }
+        var word = token
+
+        for suffix in suffixes where word.hasSuffix(suffix) {
+            // Never reduce "process" to "proces" or "business" to "busines".
+            if suffix == "s", word.hasSuffix("ss") { break }
+            let remaining = word.count - suffix.count
+            guard remaining >= 3 else { continue }
+            word = String(word.dropLast(suffix.count))
+            break
+        }
+        // A trailing "e" separates influence/influenced and change/changed.
+        if word.count > 4, word.hasSuffix("e") { word = String(word.dropLast()) }
+        return word
     }
+
+    /// Longest first, so "prioritization" loses "ization" rather than "n".
+    private static let suffixes = [
+        "izations", "ization", "izing", "ized", "izes", "ize",
+        "isations", "isation", "ising", "ised", "ises", "ise",
+        "ations", "ation", "ments", "ment", "nesses", "ness",
+        "ings", "ing", "ions", "ion", "ures", "ure",
+        "ies", "ied", "ed", "es", "ly", "s", "y",
+        // No "er"/"ers": "manager" is not "managing", and collapsing them sent
+        // "managing competing priorities" to a story about feedback from a manager.
+    ]
 
     /// Normalize, drop stopwords, then stem.
     private static func tokens(_ text: String) -> [String] {
@@ -263,6 +288,21 @@ final class QuestionMatcher {
         "anything", "any",
     ]
 
+    /// Frames that mark a behavioural question wherever they appear.
+    private static let behaviouralFrames = [
+        " a time ", " an example ", " a situation ", " an instance ",
+        " hear about ", " curious about ", " walk me through ", " talk me through ",
+    ]
+
+    /// Vocabulary of running a call rather than of an interview question.
+    private static let logisticsPhrases = [
+        " follow up ", " next steps ", " time works ", " schedule ", " calendar ",
+        " screen ", " slides ", " hear me ", " see me ", " camera ", " mic ",
+        " microphone ", " audio ", " connection ", " lagging ", " frozen ", " froze ",
+        " weekend ", " morning ", " afternoon ", " evening ", " weather ",
+        " coffee ", " lunch ", " background noise ", " minutes left ",
+    ]
+
     /// Auxiliaries that open a yes/no question.
     private static let questionAuxiliaries: Set<String> = [
         "do", "did", "does", "have", "has", "are", "is", "was", "were",
@@ -278,14 +318,30 @@ final class QuestionMatcher {
     /// Their grammar does: an interviewer's question opens with a question word,
     /// a prompt verb, or an auxiliary. Small talk does not.
     private static func looksLikeQuestion(_ utterance: String) -> Bool {
-        if utterance.contains("?") { return true }
         let tokens = TextNormalizer.tokenize(utterance)
         guard !tokens.isEmpty else { return false }
+        let text = " " + tokens.joined(separator: " ") + " "
+        let isBehavioural = behaviouralFrames.contains { text.contains($0) }
+
+        // "What time works for a follow up?" and "how has your morning been" are
+        // shaped like questions, but they are about the call, not your stories.
+        // A behavioural frame overrides this: "a time you had to follow up" is real.
+        if !isBehavioural, logisticsPhrases.contains(where: { text.contains($0) }) {
+            return false
+        }
+
+        if utterance.contains("?") { return true }
 
         // A question word can trail slightly — "so tell me, what would you do".
         if tokens.prefix(5).contains(where: { questionWords.contains($0) }) { return true }
         if tokens.prefix(3).contains(where: { promptVerbs.contains($0) }) { return true }
-        return questionAuxiliaries.contains(tokens[0])
+        if questionAuxiliaries.contains(tokens[0]) { return true }
+
+        // Behavioural questions often open with neither: "I'd love to hear about a
+        // time…", "I'm curious about a situation where…". Their shape is the
+        // "a time / an example / a situation" frame itself. "The time" is not
+        // included, so "thanks for taking the time today" still fails.
+        return isBehavioural
     }
 
     // MARK: - Matching
@@ -364,6 +420,45 @@ final class QuestionMatcher {
         return breakdowns(queryTokens: queryTokens, queryVector: queryVector)
             .sorted { $0.blended > $1.blended }
     }
+
+    /// The closest sections to a question the matcher is not sure enough to jump
+    /// for, best first, one per topic.
+    ///
+    /// Jumping and suggesting have opposite costs. A wrong jump moves the script
+    /// away from the answer you are halfway through; a wrong suggestion is simply
+    /// not clicked. So suggestions can use a far lower bar — measured on a real
+    /// document, lowering the *jump* threshold to catch near misses doubled the
+    /// wrong jumps, while the right answer was already ranked first or second.
+    func suggestions(for utterance: String, limit: Int = 3) -> [Match] {
+        guard !documents.isEmpty,
+              TextNormalizer.tokenize(utterance).count >= 3,
+              Self.looksLikeQuestion(utterance)
+        else { return [] }
+
+        let queryVector = semanticEnabled ? vector(for: utterance) : nil
+        let ranked = breakdowns(queryTokens: Self.tokens(utterance), queryVector: queryVector)
+            .sorted { $0.blended > $1.blended }
+
+        var picked: [Breakdown] = []
+        for candidate in ranked where candidate.blended >= suggestionFloor
+            && candidate.lexical >= suggestionLexicalFloor {
+            guard !picked.contains(where: { Self.sameTopic($0.title, candidate.title) }) else { continue }
+            picked.append(candidate)
+            if picked.count == limit { break }
+        }
+
+        let runnerUp = picked.count > 1 ? picked[1].blended : 0
+        return picked.map {
+            Match(sectionIndex: $0.sectionIndex, title: $0.title,
+                  score: $0.blended, runnerUpScore: runnerUp)
+        }
+    }
+
+    /// Low on purpose: a suggestion is shown, never acted on.
+    private let suggestionFloor = 0.50
+    /// Still requires some shared vocabulary, so a question about something the
+    /// script never covers produces no list rather than three unrelated stories.
+    private let suggestionLexicalFloor = 0.15
 
     /// BM25 blended with idf-weighted term coverage.
     ///

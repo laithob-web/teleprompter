@@ -21,6 +21,8 @@ final class MeetingListener {
 
     /// Fires only when a question clears both matcher gates.
     var onQuestion: ((QuestionMatcher.Match) -> Void)?
+    /// The closest sections when no answer is clear enough to jump to.
+    var onSuggestions: (([QuestionMatcher.Match]) -> Void)?
     var onStatus: ((String?) -> Void)?
     /// Latest transcript of the other person, for the debug overlay.
     var onTranscript: ((String) -> Void)?
@@ -57,10 +59,19 @@ final class MeetingListener {
 
     private func handleUtterance(_ text: String) {
         onTranscript?(text)
-        matcher.acceptThreshold = Settings.shared.matchThreshold
-        guard let match = matcher.match(text) else { return }
+        // Something said while you are mid-answer is backchannel: neither a jump
+        // nor a reason to put suggestions in front of you.
         guard shouldAcceptJump?() ?? true else { return }
-        onQuestion?(match)
+        matcher.acceptThreshold = Settings.shared.matchThreshold
+
+        if let match = matcher.match(text) {
+            onQuestion?(match)
+            return
+        }
+        // Not sure enough to move the script — but the right answer is usually
+        // first or second, so show the candidates rather than nothing.
+        let candidates = matcher.suggestions(for: text)
+        if !candidates.isEmpty { onSuggestions?(candidates) }
     }
 
     /// Returns an error message on failure; nil on success.

@@ -390,6 +390,11 @@ final class PrompterView: NSView {
         scriptDidScroll()
     }
 
+    /// Marks the sections suggested for the last question. Empty clears them.
+    func setSuggestions(_ sections: [Int]) {
+        sidebar.suggestedSections = sections
+    }
+
     @objc private func scriptDidScroll() {
         guard showsSidebar else { return }
         sidebar.currentSection = currentSectionIndex()
