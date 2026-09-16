@@ -27,6 +27,7 @@ protocol PrompterCommands: AnyObject {
     func toggleAnswerMode()
     func undoJump()
     func openTopSuggestion()
+    func toggleMovesToSuggestion()
     func toggleDiagnostics()
 
     var isPanelVisible: Bool { get }
@@ -39,6 +40,7 @@ protocol PrompterCommands: AnyObject {
     var staysAboveFullscreen: Bool { get }
     var showsSectionList: Bool { get }
     var hasSuggestion: Bool { get }
+    var movesToSuggestion: Bool { get }
     var scriptName: String { get }
     var sectionTitles: [String] { get }
 }
@@ -105,8 +107,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         add(to: menu, "Answer Questions Automatically", #selector(toggleAnswer),
             hint: "⌥⌘A", checked: c.isAnswering)
         add(to: menu, "Undo Last Jump", #selector(undoJump), hint: "⌥⌘Z")
-        add(to: menu, "Open Suggested Answer", #selector(openSuggestion),
-            hint: "⌥⌘J", checked: false)
+        add(to: menu, "Next Suggested Answer", #selector(openSuggestion), hint: "⌥⌘J")
+        add(to: menu, "Move to Suggested Answer", #selector(toggleMoveToSuggestion),
+            checked: c.movesToSuggestion)
         add(to: menu, "Click-Through", #selector(toggleClickThrough),
             hint: "⌥⌘C", checked: c.isClickThrough)
         add(to: menu, "Stay Above Fullscreen Slides", #selector(togglePresentation),
@@ -214,6 +217,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func togglePresentation() { commands?.togglePresentationMode() }
     @objc private func toggleSectionList() { commands?.toggleSectionList() }
     @objc private func openSuggestion() { commands?.openTopSuggestion() }
+    @objc private func toggleMoveToSuggestion() { commands?.toggleMovesToSuggestion() }
     @objc private func toggleDimming() { commands?.toggleDimming() }
     @objc private func pickTheme(_ sender: NSMenuItem) {
         commands?.setThemeMode(sender.representedObject as? String ?? "auto")

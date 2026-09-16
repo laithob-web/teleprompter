@@ -93,6 +93,12 @@ final class Settings {
         set { set("showsReadingLine", newValue) }
     }
 
+    /// Scroll the script to the best suggestion instead of only badging it.
+    var movesToSuggestion: Bool {
+        get { value("movesToSuggestion", true) }
+        set { set("movesToSuggestion", newValue) }
+    }
+
     /// Clickable section list on the left of the prompter.
     var showsSectionList: Bool {
         get { value("showsSectionList", true) }

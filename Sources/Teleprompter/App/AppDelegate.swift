@@ -238,6 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
         listener.onSuggestions = { [weak self] candidates in
             guard let self, self.answerMode, let best = candidates.first else { return }
             self.showSuggestions(candidates.map(\.sectionIndex), bestTitle: best.title)
+            if Settings.shared.movesToSuggestion {
+                self.moveToSuggestion(at: 0)
+            }
         }
 
         listener.onTranscript = { [weak self] text in
@@ -256,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
     /// must be instant and must not require finding the menu.
     func undoJump() {
         guard let previous = jumpHistory.popLast() else { return }
+        clearSuggestions()
         prompter.jump(toSection: previous)
         if let word = prompter.wordIndexAtReadingLine() {
             flow.reanchor(to: word)
@@ -599,14 +603,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
 
     // MARK: - Suggestions
 
-    /// Offers the closest sections without moving the script.
+    /// Offers the closest sections as numbered badges in the section list.
     ///
     /// They expire after a while: a suggestion left standing from a question two
     /// minutes ago is worse than none, because it looks current.
     private func showSuggestions(_ sections: [Int], bestTitle: String) {
         suggestedSections = sections
         prompter.setSuggestions(sections)
-        prompter.setHeader("Suggested: \(bestTitle)   (⌥⌘J to open)")
+        prompter.setHeader(
+            Settings.shared.movesToSuggestion
+                ? "Suggested: \(bestTitle)   (⌥⌘J next · ⌥⌘Z back)"
+                : "Suggested: \(bestTitle)   (⌥⌘J to open)"
+        )
 
         suggestionExpiry?.cancel()
         let expiry = DispatchWorkItem { [weak self] in self?.clearSuggestions() }
@@ -621,15 +629,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
         prompter.setSuggestions([])
     }
 
-    /// Jumps to the best suggestion — the answer without reaching for the trackpad.
+    /// Moves the script to one of the current suggestions, keeping the badges so
+    /// the others stay one keypress or click away.
+    ///
+    /// A suggestion is by definition a close call, so being wrong must be cheap:
+    /// the section you were reading is saved for ⌥⌘Z, and the only one saved is
+    /// where you were before the first suggestion — flipping between suggestions
+    /// never buries it.
+    private func moveToSuggestion(at rank: Int) {
+        guard suggestedSections.indices.contains(rank) else { return }
+        let target = suggestedSections[rank]
+
+        if let current = prompter.currentSectionIndex(),
+           !suggestedSections.contains(current) {
+            jumpHistory.append(current)
+        }
+        prompter.jump(toSection: target)
+        if let word = prompter.wordIndexAtReadingLine() {
+            flow.reanchor(to: word)
+        }
+        // After the jump, which writes the section title into the header: the
+        // keys to try another suggestion or go back must stay visible.
+        let title = document.script.sections[target].title
+        prompter.setHeader(
+            "Suggestion \(rank + 1) of \(suggestedSections.count): \(title)   (⌥⌘J next · ⌥⌘Z back)"
+        )
+        broadcastCurrentPosition()
+    }
+
+    /// ⌥⌘J: open the best suggestion, or step to the next one if a suggestion is
+    /// already on screen — so a wrong first guess is fixed without the trackpad.
     func openTopSuggestion() {
-        guard let best = suggestedSections.first else { return }
-        jump(toSection: best)
+        guard !suggestedSections.isEmpty else { return }
+        let next: Int
+        if let current = prompter.currentSectionIndex(),
+           let rank = suggestedSections.firstIndex(of: current) {
+            next = (rank + 1) % suggestedSections.count
+        } else {
+            next = 0
+        }
+        moveToSuggestion(at: next)
     }
 
     var hasSuggestion: Bool { !suggestedSections.isEmpty }
 
     func jump(toSection index: Int) {
+        if let rank = suggestedSections.firstIndex(of: index) {
+            moveToSuggestion(at: rank)
+            return
+        }
         clearSuggestions()
         prompter.jump(toSection: index)
         // Re-seed the speech tracker, or it keeps listening for the words of the
@@ -646,6 +694,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
     }
 
     var showsSectionList: Bool { Settings.shared.showsSectionList }
+
+    func toggleMovesToSuggestion() {
+        Settings.shared.movesToSuggestion.toggle()
+    }
+
+    var movesToSuggestion: Bool { Settings.shared.movesToSuggestion }
 
     /// Mirrors wherever the Mac has moved to onto any connected phone.
     private func broadcastCurrentPosition() {
