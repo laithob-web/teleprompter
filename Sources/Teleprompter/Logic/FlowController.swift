@@ -21,6 +21,26 @@ final class FlowController {
     /// mid-sentence — nothing is more disruptive than the script moving because
     /// the other person made a noise while you were still answering.
     private var lastHeardSelf: CFTimeInterval = 0
+
+    /// When your voice was heard over the last two minutes. A single "last spoke"
+    /// time cannot tell whether you talked *over* the interviewer or started
+    /// answering *after* them — and only the first means the remark was an
+    /// interruption rather than a question.
+    private var speechTimes: [CFTimeInterval] = []
+
+    private func noteSpeech() {
+        let now = CACurrentMediaTime()
+        lastHeardSelf = now
+        speechTimes.append(now)
+        if let cutoff = speechTimes.firstIndex(where: { $0 > now - 120 }), cutoff > 0 {
+            speechTimes.removeFirst(cutoff)
+        }
+    }
+
+    /// Moments your voice was heard between two times.
+    func speechTimes(from start: CFTimeInterval, to end: CFTimeInterval) -> [CFTimeInterval] {
+        speechTimes.filter { $0 >= start && $0 <= end }
+    }
     var secondsSinceUserSpoke: Double {
         lastHeardSelf > 0 ? CACurrentMediaTime() - lastHeardSelf : .greatestFiniteMagnitude
     }
@@ -37,12 +57,12 @@ final class FlowController {
             self?.onCursor?(update.cursor, update.isConfident)
         }
         pipeline.onVolatile = { [weak self] text in
-            self?.lastHeardSelf = CACurrentMediaTime()
+            self?.noteSpeech()
             self?.onTranscript?(text)
             self?.tracker.ingest(volatile: text)
         }
         pipeline.onFinal = { [weak self] text in
-            self?.lastHeardSelf = CACurrentMediaTime()
+            self?.noteSpeech()
             self?.tracker.ingest(final: text)
         }
         pipeline.onStatusChange = { [weak self] status in

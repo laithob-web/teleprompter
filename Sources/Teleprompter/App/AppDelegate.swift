@@ -215,11 +215,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PrompterCommands {
     }
 
     private func wireListener() {
-        // Veto while you are speaking: if you answered less than 2.5s ago you are
-        // almost certainly still mid-answer, and the "question" is backchannel.
-        listener.shouldAcceptJump = { [weak self] in
+        // Only your speech *during* the interviewer's turn marks an interruption.
+        // Needs Follow My Voice to hear you; without it nothing is ever vetoed.
+        listener.youTalkedOver = { [weak self] start, end in
             guard let self else { return false }
-            return self.flow.secondsSinceUserSpoke > 2.5
+            return TurnTaking.youTalkedOver(
+                turnStart: start, turnEnd: end,
+                yourSpeech: self.flow.speechTimes(from: start, to: end)
+            )
         }
 
         listener.onQuestion = { [weak self] match in

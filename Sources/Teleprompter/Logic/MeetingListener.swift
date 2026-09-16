@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import QuartzCore
 import Speech
 
 /// Listens to the meeting audio, transcribes it on-device, and reports which
@@ -9,6 +10,31 @@ import Speech
 /// different source (system audio rather than mic) and a different consumer
 /// (a question matcher rather than a position tracker). That symmetry is the
 /// payoff of capturing the two voices separately — no diarization anywhere.
+/// Decides whether a remark was the interviewer talking over your answer.
+enum TurnTaking {
+
+    /// True when you kept talking for a real share of the interviewer's turn.
+    ///
+    /// This replaces "you spoke in the last 2.5 seconds", which threw away almost
+    /// every answer in a live interview: the model takes about three seconds, and
+    /// by then you have normally started answering. Speaking *after* the question
+    /// is expected; only speaking *during* it marks an interruption.
+    ///
+    /// The first half second of their turn is ignored so that finishing your own
+    /// sentence as they begin does not count, and a single "mm-hmm" in the middle
+    /// of a long question does not either.
+    static func youTalkedOver(
+        turnStart: CFTimeInterval, turnEnd: CFTimeInterval, yourSpeech: [CFTimeInterval]
+    ) -> Bool {
+        let windowStart = turnStart + 0.5
+        let window = turnEnd - windowStart
+        guard window > 0 else { return false }
+        let inside = yourSpeech.filter { $0 > windowStart && $0 < turnEnd }.sorted()
+        guard let first = inside.first, let last = inside.last else { return false }
+        return last - first >= max(0.5, window * 0.5)
+    }
+}
+
 @MainActor
 final class MeetingListener {
 
@@ -24,6 +50,9 @@ final class MeetingListener {
 
     /// Finalized chunks of what the other person is saying right now.
     private var turnChunks: [String] = []
+    /// When the current turn began and when it last showed activity.
+    private var turnStartedAt: CFTimeInterval?
+    private var turnLastActivity: CFTimeInterval = 0
     private var turnEnd: DispatchWorkItem?
     /// Silence that ends a turn. The recognizer finalizes several chunks inside
     /// one spoken question, with gaps well under a second between them.
@@ -46,8 +75,9 @@ final class MeetingListener {
     /// Latest transcript of the other person, for the debug overlay.
     var onTranscript: ((String) -> Void)?
 
-    /// Consulted before firing — the caller vetoes jumps while you are talking.
-    var shouldAcceptJump: (() -> Bool)?
+    /// Answers whether you talked over the interviewer between two times. A turn
+    /// you talked over is treated as an interruption, not a question.
+    var youTalkedOver: ((_ start: CFTimeInterval, _ end: CFTimeInterval) -> Bool)?
 
     init() {
         // Final chunks are collected into a turn; volatile text only shows that
@@ -56,6 +86,7 @@ final class MeetingListener {
             self?.appendToTurn(text)
         }
         pipeline.onVolatile = { [weak self] text in
+            self?.noteActivity()
             self?.onTranscript?(text)
             self?.keepTurnOpen()
         }
@@ -77,7 +108,19 @@ final class MeetingListener {
         picker.setScript(script)
     }
 
+    /// Marks the interviewer speaking. The first activity after a pause starts a
+    /// new turn; recognizer output arrives before a chunk is finalized, so this is
+    /// the closest available estimate of when they began.
+    private func noteActivity() {
+        let now = CACurrentMediaTime()
+        if turnChunks.isEmpty, turnStartedAt == nil || now - turnLastActivity > turnGap {
+            turnStartedAt = now
+        }
+        turnLastActivity = now
+    }
+
     private func appendToTurn(_ text: String) {
+        noteActivity()
         onTranscript?(text)
         turnChunks.append(text)
         // A long monologue: only the recent part can contain the question.
@@ -100,13 +143,17 @@ final class MeetingListener {
     /// The speaker has paused: match the turn once, as a whole.
     private func finishTurn() {
         let chunks = turnChunks
+        let started = turnStartedAt
+        let ended = turnLastActivity
         turnChunks = []
         turnEnd = nil
+        turnStartedAt = nil
         guard !chunks.isEmpty else { return }
 
-        // Something said while you are mid-answer is backchannel: neither a jump
-        // nor a reason to put suggestions in front of you.
-        guard shouldAcceptJump?() ?? true else { return }
+        // An interviewer remark made while you were still answering is an
+        // interruption, not a new question. Decided once, here, from what happened
+        // during their turn — never from whether you have started answering since.
+        if let started, youTalkedOver?(started, ended) == true { return }
         matcher.acceptThreshold = Settings.shared.matchThreshold
 
         guard matcher.isQuestion(turn: chunks) else { return }
@@ -130,11 +177,11 @@ final class MeetingListener {
             guard let self else { return }
             let pick = await self.picker.pick(for: chunks.joined(separator: " "))
 
-            // Two seconds have passed. Drop the result if a newer question has
-            // arrived, answer mode was switched off, or you have started talking.
-            guard serial == self.questionSerial, self.isActive,
-                  self.shouldAcceptJump?() ?? true
-            else { return }
+            // Drop the result only if a newer question has arrived or answer mode
+            // was switched off. Not because you have started talking: by the time
+            // the model answers you usually have, and that is exactly when the
+            // answer is needed.
+            guard serial == self.questionSerial, self.isActive else { return }
 
             if let pick { self.onModelResult?(pick.competency, pick.seconds) }
             let ranked = self.matcher.ranked(
@@ -188,6 +235,7 @@ final class MeetingListener {
         turnEnd?.cancel()
         turnEnd = nil
         turnChunks = []
+        turnStartedAt = nil
         guard isActive else { return }
         pipeline.stop()
         source.stop()
